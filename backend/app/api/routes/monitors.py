@@ -83,6 +83,7 @@ def create_monitor(
         user_id=user.id,
         name=payload.name,
         url=_validate_url(payload.url),
+        backup_url=_validate_url(payload.backup_url) if payload.backup_url else None,
         method=payload.method,
         headers=payload.headers,
         interval_seconds=payload.interval_seconds,
@@ -128,6 +129,11 @@ def update_monitor(
 
     if "url" in changes and changes["url"]:
         monitor.url = _validate_url(changes.pop("url"))
+    if "backup_url" in changes:
+        backup_url = changes.pop("backup_url")
+        # Explicit null clears the entry; an empty string is still validated
+        # and rejected, exactly as the primary URL is.
+        monitor.backup_url = None if backup_url is None else _validate_url(backup_url)
     if "enabled" in changes:
         enabled = changes.pop("enabled")
         if enabled:
@@ -164,12 +170,25 @@ async def run_check_now(
     check, _ = await scheduler_service.run_manual_check(db, monitor)
     db.refresh(monitor)
     return ManualCheckResult(
+        id=check.id,
+        check_id=check.id,
+        monitor_id=monitor.id,
         outcome=check.outcome,
         status_code=check.status_code,
         response_ms=check.response_ms,
         error=check.error,
         monitor_status=monitor.status,
         checked_at=check.checked_at,
+        observations=check.observations,
+        details=check.details,
+        results=check.results,
+        endpoint_results=check.endpoint_results,
+        primary=check.primary,
+        backup=check.backup,
+        secondary=check.secondary,
+        primary_result=check.primary_result,
+        backup_result=check.backup_result,
+        secondary_result=check.secondary_result,
     )
 
 

@@ -15,6 +15,7 @@ const PRESETS = [
 export function MonitorForm({ onCreated, onCancel }: { onCreated: () => void; onCancel: () => void }) {
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
+  const [backupUrl, setBackupUrl] = useState("");
   const [method, setMethod] = useState("GET");
   const [interval, setInterval] = useState(60);
   const [expected, setExpected] = useState(200);
@@ -30,6 +31,7 @@ export function MonitorForm({ onCreated, onCancel }: { onCreated: () => void; on
       await api.createMonitor({
         name,
         url,
+        backup_url: backupUrl.trim() || null,
         method,
         interval_seconds: interval,
         expected_status: expected,
@@ -65,6 +67,18 @@ export function MonitorForm({ onCreated, onCancel }: { onCreated: () => void; on
               onChange={(event) => setUrl(event.target.value)}
               placeholder="https://api.example.com/health"
               required
+            />
+          </Field>
+          <Field
+            label="Backup URL (optional)"
+            htmlFor="monitor-backup-url"
+            hint="Used in the same check round; the monitor is down only when both URLs fail."
+          >
+            <Input
+              id="monitor-backup-url"
+              value={backupUrl}
+              onChange={(event) => setBackupUrl(event.target.value)}
+              placeholder="https://api-backup.example.com/health"
             />
           </Field>
         </div>

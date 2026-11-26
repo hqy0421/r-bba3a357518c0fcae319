@@ -4,6 +4,7 @@ import { use, useState } from "react";
 import { Pause, Play, Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { api } from "@/lib/api";
+import type { Check } from "@/lib/types";
 import { useAsync } from "@/hooks/use-async";
 import { PageHeader } from "@/components/dashboard/shell";
 import { ResponseChart, Sparkline } from "@/components/dashboard/charts";
@@ -181,6 +182,7 @@ export default function MonitorDetailPage({ params }: { params: Promise<{ id: st
                       </td>
                       <td className="px-5 py-2">
                         <StatusBadge status={check.outcome === "up" ? "operational" : check.outcome === "degraded" ? "degraded" : "down"} />
+                        <ObservationList check={check} />
                       </td>
                       <td className="px-5 py-2 font-mono text-[11px] text-[var(--color-ink-muted)]">
                         {check.status_code ?? check.error ?? "—"}
@@ -203,6 +205,13 @@ export default function MonitorDetailPage({ params }: { params: Promise<{ id: st
           <CardBody className="space-y-2 text-xs">
             <Row label="Interval">every {detail.interval_seconds}s</Row>
             <Row label="Timeout">{detail.timeout_seconds}s</Row>
+            {detail.backup_url ? (
+              <Row label="Backup URL">
+                <span className="block max-w-[15rem] truncate" title={detail.backup_url}>
+                  {detail.backup_url}
+                </span>
+              </Row>
+            ) : null}
             <Row label="Expected status">{detail.expected_status}</Row>
             <Row label="Failure threshold">{detail.failure_threshold} checks</Row>
             <Row label="Degraded above">{detail.degraded_ms} ms</Row>
@@ -239,6 +248,36 @@ export default function MonitorDetailPage({ params }: { params: Promise<{ id: st
         )}
       </Card>
     </>
+  );
+}
+
+function ObservationList({ check }: { check: Check }) {
+  const observations = check.observations ?? check.results;
+  if (!observations || observations.length < 2) return null;
+
+  return (
+    <div className="mt-1.5 flex flex-wrap gap-1">
+      {observations.slice(0, 2).map((observation, index) => {
+        const role = observation.role ?? (index === 0 ? "primary" : "backup");
+        const label = role === "primary" ? "P" : role === "backup" ? "B" : role.slice(0, 1).toUpperCase();
+        const tone =
+          observation.outcome === "down"
+            ? "text-[var(--color-down)]"
+            : observation.outcome === "degraded"
+              ? "text-[var(--color-degraded)]"
+              : "text-[var(--color-up)]";
+        const title = `${role}: ${observation.outcome}${observation.error ? ` — ${observation.error}` : ""}`;
+        return (
+          <span
+            key={`${role}-${index}`}
+            title={title}
+            className={`rounded border border-[var(--color-border)] px-1 py-px font-mono text-[9px] uppercase leading-3 ${tone}`}
+          >
+            {label} {observation.outcome}
+          </span>
+        );
+      })}
+    </div>
   );
 }
 

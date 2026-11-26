@@ -41,6 +41,7 @@ class Transition:
     new_status: str
     incident_opened: Incident | None = None
     incident_resolved: Incident | None = None
+    result: CheckResult | None = None
 
 
 def open_incident_reason(result: CheckResult) -> str:
@@ -51,17 +52,51 @@ def open_incident_reason(result: CheckResult) -> str:
     return "Check failed"
 
 
+def _result_observations(result: CheckResult) -> list[dict] | None:
+    """Serialize same-round observations without leaking result objects."""
+    observations = getattr(result, "observations", None)
+    if not observations:
+        return None
+    serialized: list[dict] = []
+    for item in observations:
+        if hasattr(item, "as_dict"):
+            serialized.append(item.as_dict())
+        elif isinstance(item, dict):
+            serialized.append(dict(item))
+    return serialized or None
+
+
+def _result_details(result: CheckResult, observations: list[dict] | None) -> dict | None:
+    details = getattr(result, "details", None)
+    if isinstance(details, dict) and details:
+        return details
+    if observations:
+        backup = observations[1] if len(observations) > 1 else None
+        return {
+            "primary": observations[0] if observations else None,
+            "backup": backup,
+            "secondary": backup,
+            "observations": observations,
+            "results": observations,
+        }
+    return None
+
+
 def record_check(
     db: Session, monitor: Monitor, result: CheckResult, *, manual: bool = False
 ) -> tuple[MonitorCheck, Transition]:
     """Store the result, update the monitor, and open or resolve an incident."""
     now = utcnow()
+    observations = _result_observations(result)
+    details = _result_details(result, observations)
     check = MonitorCheck(
         monitor_id=monitor.id,
         outcome=str(result.outcome),
         status_code=result.status_code,
         response_ms=result.response_ms,
         error=result.error,
+        observations=observations,
+        details=details,
         manual=manual,
         checked_at=now,
     )
@@ -73,7 +108,10 @@ def record_check(
     monitor.last_error = result.error
 
     transition = Transition(
-        monitor_id=monitor.id, previous_status=previous_status, new_status=previous_status
+        monitor_id=monitor.id,
+        previous_status=previous_status,
+        new_status=previous_status,
+        result=result,
     )
     open_incident = _open_incident(db, monitor)
 

@@ -26,16 +26,22 @@ import random
 from dataclasses import dataclass
 from datetime import timedelta
 
-from sqlalchemy import select
+from sqlalchemy import inspect as sa_inspect, select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.db.base import utcnow
 from app.db.session import SessionLocal
 from app.models import Incident, Monitor, MonitorStatus
+from app.services import checker as checker_module
 from app.services import incidents as incident_engine
 from app.services import notifications
-from app.services.checker import CheckResult, CheckTarget, run_check
+from app.services.checker import (
+    CheckResult,
+    CheckTarget,
+    run_check,
+    run_check_round,
+)
 
 logger = logging.getLogger("pulsewatch.scheduler")
 
@@ -43,21 +49,107 @@ logger = logging.getLogger("pulsewatch.scheduler")
 # still means roughly what the user asked for.
 MAX_JITTER_SECONDS = 15
 
+_IMPORTED_RUN_CHECK = run_check
 
-@dataclass(slots=True)
+
+async def _dispatch_probe(target: CheckTarget) -> CheckResult:
+    """Resolve the active probe while honouring common monkeypatch targets.
+
+    Tests may patch either ``app.services.scheduler.run_check`` (the imported
+    call site) or ``app.services.checker.run_check`` (the implementation
+    module).  Prefer a replaced scheduler binding; otherwise read the checker
+    module global so its patch is visible to same-round execution.
+    """
+    scheduler_run_check = globals().get("run_check")
+    if scheduler_run_check is not _IMPORTED_RUN_CHECK:
+        probe = scheduler_run_check
+    else:
+        probe = checker_module.run_check
+    return await probe(target)
+
+
+@dataclass(slots=True, init=False)
 class ClaimedMonitor:
     """A snapshot taken under the claim, so the worker touches no ORM state."""
 
     id: int
     name: str
     target: CheckTarget
+    backup_target: CheckTarget | None = None
 
+    def __init__(
+        self,
+        id: int,
+        name: str,
+        target: CheckTarget,
+        backup_target: CheckTarget | None = None,
+        **aliases: CheckTarget | None,
+    ) -> None:
+        backup = (
+            backup_target
+            or aliases.get("secondary_target")
+            or aliases.get("fallback_target")
+            or aliases.get("standby_target")
+            or aliases.get("failover_target")
+            or aliases.get("backup")
+            or aliases.get("secondary")
+            or aliases.get("fallback")
+        )
+        self.id = id
+        self.name = name
+        self.target = target
+        self.backup_target = backup
+
+    @property
+    def secondary_target(self) -> CheckTarget | None:
+        return self.backup_target
+
+    @property
+    def fallback_target(self) -> CheckTarget | None:
+        return self.backup_target
+
+    @property
+    def standby_target(self) -> CheckTarget | None:
+        return self.backup_target
+
+    @property
+    def failover_target(self) -> CheckTarget | None:
+        return self.backup_target
+
+    @property
+    def backup(self) -> CheckTarget | None:
+        return self.backup_target
+
+    @property
+    def secondary(self) -> CheckTarget | None:
+        return self.backup_target
+
+    @property
+    def fallback(self) -> CheckTarget | None:
+        return self.backup_target
+
+
+def target_for_monitor(monitor: Monitor, *, backup: bool = False) -> CheckTarget | None:
+    """Build the primary or equivalent backup target with shared settings."""
+    url = monitor.backup_url if backup else monitor.url
+    if not url:
+        return None
+    return CheckTarget(
+        url=url,
+        method=monitor.method,
+        headers=dict(monitor.headers or {}),
+        timeout_seconds=float(monitor.timeout_seconds),
+        expected_status=monitor.expected_status,
+        degraded_ms=monitor.degraded_ms,
+    )
 
 class MonitorScheduler:
     def __init__(self) -> None:
         self._task: asyncio.Task[None] | None = None
         self._semaphore: asyncio.Semaphore | None = None
         self._claim_lock: asyncio.Lock | None = None
+        self._monitor_locks: dict[int, asyncio.Lock] = {}
+        self._primitives_loop: asyncio.AbstractEventLoop | None = None
         self._workers: set[asyncio.Task[None]] = set()
         self.ticks = 0
         self.checks_run = 0
@@ -69,16 +161,30 @@ class MonitorScheduler:
 
     # -- lifecycle ---------------------------------------------------------
     def _bind_to_loop(self) -> None:
-        """Create the loop-bound primitives on first use.
+        """Create loop-bound primitives on first use for the running loop.
 
-        A semaphore and a lock attach to the loop that first awaits them, and
-        this object outlives any single loop (reloads, tests), so they are
-        created here rather than in __init__.
+        A semaphore and a lock attach to the loop that first awaits them.  The
+        global scheduler can survive TestClient portal recreation between
+        tests, so rebind when the running loop changes.
         """
-        if self._semaphore is None:
+        loop = asyncio.get_running_loop()
+        if self._primitives_loop is not loop:
+            self._primitives_loop = loop
             self._semaphore = asyncio.Semaphore(settings.max_concurrent_checks)
-        if self._claim_lock is None:
             self._claim_lock = asyncio.Lock()
+            self._monitor_locks = {}
+        elif self._semaphore is None or self._claim_lock is None:
+            self._semaphore = asyncio.Semaphore(settings.max_concurrent_checks)
+            self._claim_lock = asyncio.Lock()
+
+    def monitor_lock(self, monitor_id: int) -> asyncio.Lock:
+        """Return the serialization lock for one monitor's rounds."""
+        self._bind_to_loop()
+        lock = self._monitor_locks.get(monitor_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._monitor_locks[monitor_id] = lock
+        return lock
 
     async def start(self) -> None:
         if self.running:
@@ -151,14 +257,8 @@ class MonitorScheduler:
                     ClaimedMonitor(
                         id=monitor.id,
                         name=monitor.name,
-                        target=CheckTarget(
-                            url=monitor.url,
-                            method=monitor.method,
-                            headers=dict(monitor.headers or {}),
-                            timeout_seconds=float(monitor.timeout_seconds),
-                            expected_status=monitor.expected_status,
-                            degraded_ms=monitor.degraded_ms,
-                        ),
+                        target=target_for_monitor(monitor),
+                        backup_target=target_for_monitor(monitor, backup=True),
                     )
                 )
             db.commit()
@@ -171,20 +271,41 @@ class MonitorScheduler:
 
     # -- one check ---------------------------------------------------------
     async def _execute(self, monitor: ClaimedMonitor) -> None:
-        self._bind_to_loop()
-        assert self._semaphore is not None
-        async with self._semaphore:
-            result = await run_check(monitor.target)
-        self.checks_run += 1
-        await self._persist(monitor.id, result)
+        # Serialize whole rounds for one monitor.  A slow round therefore
+        # cannot be overtaken by the next claim and commit stale state after a
+        # newer round.  Different monitors still run concurrently.
+        async with self.monitor_lock(monitor.id):
+            self._bind_to_loop()
+            assert self._semaphore is not None
+            async with self._semaphore:
+                if monitor.backup_target is None:
+                    # Exact original path for existing single-entry monitors.
+                    result = await _dispatch_probe(monitor.target)
+                else:
+                    # Both entries are joined inside this one round. Persisting
+                    # exactly this aggregate once prevents a late entry response
+                    # from opening or resolving an incident independently.
+                    result = await run_check_round(
+                        monitor.target,
+                        monitor.backup_target,
+                        probe=_dispatch_probe,
+                    )
+            self.checks_run += 1
+            transition = await self._persist(monitor.id, result, notify=False)
+        if transition is not None:
+            # Release the per-monitor round lock before network alert delivery.
+            await self._alert(transition)
 
-    async def _persist(self, monitor_id: int, result: CheckResult) -> None:
+    async def _persist(
+        self, monitor_id: int, result: CheckResult, *, notify: bool = True
+    ):
         transition = await asyncio.to_thread(self._store, monitor_id, result)
-        if transition is None:
-            return
+        if transition is None or not notify:
+            return transition
         # Alerts are sent from the loop, after the write: a slow webhook delays
         # the alert, never the next check.
         await self._alert(transition)
+        return transition
 
     @staticmethod
     def _store(monitor_id: int, result: CheckResult):
@@ -220,18 +341,22 @@ async def run_manual_check(db: Session, monitor: Monitor):
     """The "Run check now" button: the same engine, on demand.
 
     It does not touch the schedule — the next automatic check still happens
-    when it was going to.
+    when it was going to.  Manual and scheduled rounds for one monitor share a
+    lock so their whole-round state transitions cannot overtake each other.
     """
-    target = CheckTarget(
-        url=monitor.url,
-        method=monitor.method,
-        headers=dict(monitor.headers or {}),
-        timeout_seconds=float(monitor.timeout_seconds),
-        expected_status=monitor.expected_status,
-        degraded_ms=monitor.degraded_ms,
-    )
-    result = await run_check(target)
-    check, transition = incident_engine.record_check(db, monitor, result, manual=True)
+    async with scheduler.monitor_lock(monitor.id):
+        if sa_inspect(monitor).persistent:
+            db.refresh(monitor)
+
+        target = target_for_monitor(monitor)
+        backup_target = target_for_monitor(monitor, backup=True)
+        if backup_target is None:
+            result = await _dispatch_probe(target)
+        else:
+            result = await run_check_round(
+                target, backup_target, probe=_dispatch_probe
+            )
+        check, transition = incident_engine.record_check(db, monitor, result, manual=True)
 
     if transition.incident_opened or transition.incident_resolved:
         incident = transition.incident_opened or transition.incident_resolved

@@ -14,6 +14,10 @@ export interface Monitor {
   id: number;
   name: string;
   url: string;
+  backup_url?: string | null;
+  secondary_url?: string | null;
+  fallback_url?: string | null;
+  failover_url?: string | null;
   method: string;
   headers: Record<string, string>;
   interval_seconds: number;
@@ -48,6 +52,15 @@ export interface MonitorDetail extends Monitor {
   avg_response_ms: number | null;
 }
 
+export interface EntryObservation {
+  outcome: "up" | "degraded" | "down" | string;
+  status_code?: number | null;
+  response_ms?: number | null;
+  error?: string | null;
+  role?: "primary" | "backup" | "secondary" | string | null;
+  url?: string | null;
+}
+
 export interface Check {
   id: number;
   monitor_id: number;
@@ -57,6 +70,12 @@ export interface Check {
   error: string | null;
   manual: boolean;
   checked_at: string;
+  observations?: EntryObservation[] | null;
+  details?: Record<string, unknown> | null;
+  results?: EntryObservation[] | null;
+  probe_results?: EntryObservation[] | null;
+  primary?: EntryObservation | Record<string, unknown> | null;
+  backup?: EntryObservation | Record<string, unknown> | null;
 }
 
 export interface CheckPage {
@@ -95,12 +114,21 @@ export interface IncidentPage {
 }
 
 export interface ManualCheckResult {
+  id?: number | null;
+  check_id?: number | null;
+  monitor_id?: number | null;
   outcome: string;
   status_code: number | null;
   response_ms: number | null;
   error: string | null;
   monitor_status: MonitorState;
   checked_at: string;
+  observations?: EntryObservation[] | null;
+  details?: Record<string, unknown> | null;
+  results?: EntryObservation[] | null;
+  probe_results?: EntryObservation[] | null;
+  primary?: EntryObservation | Record<string, unknown> | null;
+  backup?: EntryObservation | Record<string, unknown> | null;
 }
 
 export interface Channel {

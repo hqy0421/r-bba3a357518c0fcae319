@@ -50,6 +50,11 @@ export function MonitorCard({ monitor, onChanged }: { monitor: Monitor; onChange
           <p className="mt-1 truncate font-mono text-[11px] text-[var(--color-ink-subtle)]">
             {monitor.method} {monitor.url}
           </p>
+          {monitor.backup_url ? (
+            <p className="mt-0.5 truncate font-mono text-[10px] text-[var(--color-ink-subtle)]">
+              backup {monitor.backup_url}
+            </p>
+          ) : null}
         </div>
         <Link
           href={`/monitors/${monitor.id}`}
@@ -79,7 +84,11 @@ export function MonitorCard({ monitor, onChanged }: { monitor: Monitor; onChange
           aria-live="polite"
           className={cn(
             "truncate text-right font-mono text-[11px]",
-            result?.outcome === "down" ? "text-[var(--color-down)]" : "text-[var(--color-ink-muted)]",
+            result?.outcome === "down"
+              ? "text-[var(--color-down)]"
+              : result?.outcome === "degraded"
+                ? "text-[var(--color-degraded)]"
+                : "text-[var(--color-ink-muted)]",
           )}
         >
           {checking

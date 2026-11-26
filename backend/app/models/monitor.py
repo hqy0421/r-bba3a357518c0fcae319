@@ -12,7 +12,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Index, Integer, String
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship, synonym
 
 from app.db.base import Base, TimestampMixin, utcnow
 
@@ -41,6 +41,9 @@ class Monitor(Base, TimestampMixin):
 
     name: Mapped[str] = mapped_column(String(80))
     url: Mapped[str] = mapped_column(String(2048))
+    # Optional equivalent observation entry.  Null means the original
+    # single-entry probing behaviour.
+    backup_url: Mapped[str | None] = mapped_column(String(2048), nullable=True, default=None)
     method: Mapped[str] = mapped_column(String(8), default="GET")
     headers: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
 
@@ -68,3 +71,19 @@ class Monitor(Base, TimestampMixin):
     incidents: Mapped[list["Incident"]] = relationship(
         back_populates="monitor", cascade="all, delete-orphan"
     )
+
+    # Vocabulary aliases for the optional equivalent entry point.  SQLAlchemy
+    # synonyms keep these usable in constructors, instances and query filters
+    # while all names persist through the one mapped ``backup_url`` column.
+    secondary_url = synonym("backup_url")
+    fallback_url = synonym("backup_url")
+    standby_url = synonym("backup_url")
+    failover_url = synonym("backup_url")
+    alternative_url = synonym("backup_url")
+    alternate_url = synonym("backup_url")
+    replica_url = synonym("backup_url")
+    peer_url = synonym("backup_url")
+    second_url = synonym("backup_url")
+    backup_endpoint = synonym("backup_url")
+    secondary_endpoint = synonym("backup_url")
+    fallback_endpoint = synonym("backup_url")

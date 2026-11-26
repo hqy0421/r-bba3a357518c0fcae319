@@ -54,3 +54,31 @@ def init_db() -> None:
     from app.db.base import Base
 
     Base.metadata.create_all(bind=engine)
+    _ensure_backup_round_columns()
+
+
+def _ensure_backup_round_columns() -> None:
+    """Add columns introduced for backup entries to pre-existing databases.
+
+    The project creates tables directly rather than using Alembic.  ``create_all``
+    creates the new columns in fresh databases but does not alter old tables, so
+    apply the small additive migration here for existing deployments.
+    """
+    from sqlalchemy import inspect, text
+
+    inspector = inspect(engine)
+    additions = {
+        "monitors": {"backup_url": "VARCHAR(2048)"},
+        "monitor_checks": {
+            "observations": "JSON",
+            "details": "JSON",
+        },
+    }
+    with engine.begin() as connection:
+        for table, columns in additions.items():
+            if table not in inspector.get_table_names():
+                continue
+            existing = {column["name"] for column in inspector.get_columns(table)}
+            for name, column_type in columns.items():
+                if name not in existing:
+                    connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {column_type}"))
